@@ -175,6 +175,9 @@ Returns the unread items of one subscription.
 ```
 
 - At most 200 items are returned, newest first (by `created_on`).
+- `channel.error_count` is the number of consecutive failed crawls of the
+  feed (HTTP errors, network errors, and responses that are not a feed). It
+  goes back to 0 after a successful crawl.
 - `last_stored_on` is the time the newest of these items was stored on the
   server. It is an ISO 8601 string, not Unix time. It is absent when there
   are no unread items. Pass it to `/api/touch` to mark these items as read.

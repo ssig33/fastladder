@@ -7,6 +7,13 @@ class Fastladder::CrawlerTest < ActiveSupport::TestCase
     @feed = FactoryBot.create(:feed)
   end
 
+  def ok_response(body)
+    response = Net::HTTPOK.new("1.1", "200", "OK")
+    response.instance_variable_set(:@read, true)
+    response.body = body
+    response
+  end
+
   test "reject_duplicated takes the first when some items have same guid" do
     items = FactoryBot.build_list(:item_has_fixed_guid, 2)
 
@@ -161,6 +168,84 @@ class Fastladder::CrawlerTest < ActiveSupport::TestCase
 
     assert result[:error]
     assert_nil result[:response_code]
+  end
+
+  test "crawl records an error when the response is not a feed" do
+    @feed.update!(feedlink: "http://example.com/feed.xml")
+    @feed.create_crawl_status!
+
+    result = Fastladder.stub :fetch, ok_response("<html><body>not a feed</body></html>") do
+      @crawler.crawl(@feed)
+    end
+
+    assert result[:error]
+    crawl_status = @feed.crawl_status.reload
+    assert_equal 1, crawl_status.error_count
+    assert_equal "Error: Cannot parse feed", crawl_status.error_message
+    assert_equal 200, crawl_status.http_status
+  end
+
+  test "crawl counts consecutive HTTP errors" do
+    @feed.update!(feedlink: "http://example.com/feed.xml")
+    @feed.create_crawl_status!(error_count: 2)
+    response = Net::HTTPNotFound.new("1.1", "404", "Not Found")
+
+    Fastladder.stub :fetch, response do
+      @crawler.crawl(@feed)
+    end
+
+    crawl_status = @feed.crawl_status.reload
+    assert_equal 3, crawl_status.error_count
+    assert_equal "Error: 404 Not Found", crawl_status.error_message
+    assert_equal 404, crawl_status.http_status
+  end
+
+  test "crawl records an error when fetching raises" do
+    @feed.update!(feedlink: "http://example.com/feed.xml")
+    @feed.create_crawl_status!
+
+    result = Fastladder.stub :fetch, ->(*) { raise Net::OpenTimeout, "execution expired" } do
+      @crawler.crawl(@feed)
+    end
+
+    assert result[:error]
+    crawl_status = @feed.crawl_status.reload
+    assert_equal 1, crawl_status.error_count
+    assert_equal "Error: Net::OpenTimeout: execution expired", crawl_status.error_message
+    assert_nil crawl_status.http_status
+  end
+
+  test "crawl clears the error after a successful crawl" do
+    @feed.update!(feedlink: "http://example.com/private.atom")
+    @feed.create_crawl_status!(error_count: 3, error_message: "Error: 500 Internal Server Error")
+    atom_body = File.read(File.expand_path("../../fixtures/github.private.atom", __dir__))
+
+    result = Fastladder.stub :fetch, ok_response(atom_body) do
+      @feed.stub(:favicon_list, []) do
+        @crawler.crawl(@feed)
+      end
+    end
+
+    assert_not result[:error]
+    crawl_status = @feed.crawl_status.reload
+    assert_equal 0, crawl_status.error_count
+    assert_nil crawl_status.error_message
+    assert_equal 200, crawl_status.http_status
+  end
+
+  test "run_loop releases the crawled feed after an error" do
+    feed = FactoryBot.create(:crawl_ok_feed, feedlink: "http://example.com/feed.xml")
+    @crawler.instance_variable_set(:@interval, 0)
+    response = Net::HTTPInternalServerError.new("1.1", "500", "Internal Server Error")
+
+    Fastladder.stub :fetch, response do
+      @crawler.send(:run_loop)
+    end
+
+    crawl_status = feed.crawl_status.reload
+    assert_equal Fastladder::Crawler::CRAWL_OK, crawl_status.status
+    assert_equal 1, crawl_status.error_count
+    assert_equal 500, crawl_status.http_status
   end
 
   test "cut_off limits items when too large feed" do
