@@ -50,61 +50,87 @@ module Fastladder
         error: false,
         response_code: nil,
       }
-      REDIRECT_LIMIT.times do
-        begin
-          @logger.info "fetch: #{feed.feedlink}"
-          response = Fastladder.fetch(feed.feedlink, modified_on: feed.modified_on)
-        rescue Fastladder::UrlValidator::UnsafeUrlError => e
-          result[:message] = "Error: #{e.message}"
-          result[:error] = true
-          break
-        end
-        @logger.info "HTTP status: [#{response.code}] #{feed.feedlink}"
-        case response
-        when Net::HTTPNotModified
-          break
-        when Net::HTTPSuccess
-          ret = update(feed, response)
-          result[:message] = "#{ret[:new_items]} new items, #{ret[:updated_items]} updated items"
-          break
-        when Net::HTTPClientError, Net::HTTPServerError
-          result[:message] = "Error: #{response.code} #{response.message}"
-          result[:error] = true
-          break
-        # when Net::HTTPUnauthorized
-        #   ...
-        #   break
-        # when Net::HTTPMovedPermanently
-        #   if crawl_status.http_status == 301  # Moved Permanently
-        #     if crawl_status.response_changed_on < 1.week.ago
-        #       feed.feedlink = feedlink
-        #       modified_on = nil
-        #     end
-        #   end
-        #   break
-        when Net::HTTPRedirection
-          @logger.info "Redirect: #{feed.feedlink} => #{response["location"]}"
-          target = redirect_target(feed.feedlink, response["location"])
-          unless target
-            result[:message] = "Error: unsafe redirect to #{response["location"]}"
+      begin
+        REDIRECT_LIMIT.times do
+          begin
+            @logger.info "fetch: #{feed.feedlink}"
+            response = Fastladder.fetch(feed.feedlink, modified_on: feed.modified_on)
+          rescue Fastladder::UrlValidator::UnsafeUrlError => e
+            result[:message] = "Error: #{e.message}"
             result[:error] = true
             break
           end
-          feed.feedlink = target
-          feed.modified_on = nil
-          feed.save
-        else
-          # HTTPUnknownResponse, HTTPInformation
-          result[:message] = "Error: #{response.code} #{response.message}"
-          result[:error] = true
-          break
+          @logger.info "HTTP status: [#{response.code}] #{feed.feedlink}"
+          case response
+          when Net::HTTPNotModified
+            break
+          when Net::HTTPSuccess
+            ret = update(feed, response)
+            if ret[:error]
+              result[:message] = "Error: #{ret[:error]}"
+              result[:error] = true
+            else
+              result[:message] = "#{ret[:new_items]} new items, #{ret[:updated_items]} updated items"
+            end
+            break
+          when Net::HTTPClientError, Net::HTTPServerError
+            result[:message] = "Error: #{response.code} #{response.message}"
+            result[:error] = true
+            break
+          # when Net::HTTPUnauthorized
+          #   ...
+          #   break
+          # when Net::HTTPMovedPermanently
+          #   if crawl_status.http_status == 301  # Moved Permanently
+          #     if crawl_status.response_changed_on < 1.week.ago
+          #       feed.feedlink = feedlink
+          #       modified_on = nil
+          #     end
+          #   end
+          #   break
+          when Net::HTTPRedirection
+            @logger.info "Redirect: #{feed.feedlink} => #{response["location"]}"
+            target = redirect_target(feed.feedlink, response["location"])
+            unless target
+              result[:message] = "Error: unsafe redirect to #{response["location"]}"
+              result[:error] = true
+              break
+            end
+            feed.feedlink = target
+            feed.modified_on = nil
+            feed.save
+          else
+            # HTTPUnknownResponse, HTTPInformation
+            result[:message] = "Error: #{response.code} #{response.message}"
+            result[:error] = true
+            break
+          end
         end
+      rescue StandardError => e
+        @logger.error "Crawler error: #{e.class}: #{e.message}\n#{e.backtrace.join("\n")}"
+        result[:message] = "Error: #{e.class}: #{e.message}"
+        result[:error] = true
       end
       result[:response_code] = response.code.to_i if response
+      record_crawl_result(feed, result)
       result
     end
 
     private
+
+    # error_count counts consecutive failures, so a successful crawl resets it.
+    def record_crawl_result(feed, result)
+      return unless crawl_status = feed.crawl_status
+      crawl_status.http_status = result[:response_code]
+      if result[:error]
+        crawl_status.error_count += 1
+        crawl_status.error_message = result[:message].truncate(255)
+      else
+        crawl_status.error_count = 0
+        crawl_status.error_message = nil
+      end
+      crawl_status.save
+    end
 
     def redirect_target(feedlink, location)
       return nil if location.blank?
@@ -127,6 +153,7 @@ module Fastladder
         if @crawl_status
           @crawl_status.status = CRAWL_OK
           @crawl_status.save
+          @crawl_status = nil
         end
       end
       false
@@ -137,12 +164,11 @@ module Fastladder
       sleep @interval
       if feed = CrawlStatus.fetch_crawlable_feed
         @interval = 0
+        @crawl_status = feed.crawl_status
         result = crawl(feed)
         if result[:error]
           @logger.info "error: #{result[:message]}"
         else
-          @crawl_status = feed.crawl_status
-          @crawl_status.http_status = result[:response_code]
           @logger.info "success: #{result[:message]}"
         end
       else
@@ -156,7 +182,9 @@ module Fastladder
         updated_items: 0,
         error: nil
       }
-      unless parsed = Feedjira.parse(source.body)
+      begin
+        parsed = Feedjira.parse(source.body)
+      rescue Feedjira::NoParserAvailable
         result[:error] = 'Cannot parse feed'
         return result
       end

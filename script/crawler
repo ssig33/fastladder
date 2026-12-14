@@ -16,16 +16,14 @@ require File.expand_path('../../config/environment', __FILE__)
 require "fastladder/crawler"
 
 if options[:daemon]
-  options[:log_file] ||= Rails.root.join('log', 'crawler.log')
-  pidfile = options[:pid_file] || Rails.root.join('tmp', 'pids', 'crawler.pid')
+  # Process.daemon changes the working directory to /, so resolve paths first.
+  options[:log_file] = File.expand_path(options[:log_file] || Rails.root.join('log', 'crawler.log'))
+  options[:pid_file] = File.expand_path(options[:pid_file] || Rails.root.join('tmp', 'pids', 'crawler.pid'))
   Process.daemon
-  FileUtils.mkdir_p pidfile.dirname
-  open(pidfile, 'w') { |f| f << Process.pid }
+  FileUtils.mkdir_p File.dirname(options[:pid_file])
+  File.write(options[:pid_file], Process.pid)
   File.umask(0)
 end
 
 Fastladder::Crawler.start(options)
-begin
-  File.delete(options[:pid_file]) if File.exists?(options[:pid_file])
-rescue
-end
+FileUtils.rm_f(options[:pid_file]) if options[:daemon]

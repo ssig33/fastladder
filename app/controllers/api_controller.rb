@@ -60,11 +60,13 @@ class ApiController < ApplicationController
   end
 
   def item_count
-    render json: count_items(unread: false).to_json
+    return render_json_status(false) unless since_list = parse_since_list
+    render json: count_items(since_list, unread: false).to_json
   end
 
   def unread_count
-    render json: count_items(unread: true).to_json
+    return render_json_status(false) unless since_list = parse_since_list
+    render json: count_items(since_list, unread: true).to_json
   end
 
   def subs
@@ -170,7 +172,13 @@ class ApiController < ApplicationController
     return true
   end
 
-  def count_items(options = {})
+  def parse_since_list
+    params[:since].split(/,/).map { |s| s =~ /^\d+$/ ? Time.at(s.to_i) : Time.parse(s) }
+  rescue ArgumentError
+    nil
+  end
+
+  def count_items(since_list, options = {})
     subscriptions = @member.subscriptions
     subscriptions = subscriptions.has_unread if options[:unread]
     stored_on_list = subscriptions.order("id").map do |sub|
@@ -180,10 +188,11 @@ class ApiController < ApplicationController
       }
     end
     counts = []
-    params[:since].split(/,/).each do |s|
-      param_since = s =~ /^\d+$/ ? Time.at(s.to_i) : Time.parse(s)
+    since_list.each do |param_since|
       counts << stored_on_list.inject(0) do |sum, pair|
-        since = options[:unread] ? [param_since, pair[:subscription].viewed_on.to_time].max : param_since
+        viewed_on = pair[:subscription].viewed_on
+        # A subscription that has never been viewed has every item unread.
+        since = options[:unread] && viewed_on ? [param_since, viewed_on.to_time].max : param_since
         sum + pair[:stored_on].find_all { |stored_on| stored_on > since }.size
       end
     end
