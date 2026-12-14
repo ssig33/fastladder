@@ -237,7 +237,8 @@ times.
 | `since` | Required. Unix time, or a date-time string such as `2026-10-30T00:00:00+09:00`. Several values can be given separated by commas. |
 
 Returns a number, or an array of numbers when several `since` values are given.
-For each subscription at most the 200 newest items are counted.
+For each subscription at most the 200 newest items are counted. When a `since`
+value cannot be parsed, responds with `{"isSuccess": false, "ErrorCode": 1}`.
 
 ### `GET|POST /api/item_count`
 

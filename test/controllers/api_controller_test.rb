@@ -244,6 +244,26 @@ class ApiControllerTest < ActionController::TestCase
     assert_equal false, parsed["isSuccess"]
   end
 
+  test "GET unread_count renders error for an invalid since" do
+    get :unread_count, params: { since: "not a time" }, session: { member_id: @member.id }
+
+    assert_equal false, JSON.parse(response.body)["isSuccess"]
+  end
+
+  test "GET item_count renders error when one of the since values is invalid" do
+    get :item_count, params: { since: "#{@item.stored_on.to_i - 1},not a time" }, session: { member_id: @member.id }
+
+    assert_equal false, JSON.parse(response.body)["isSuccess"]
+  end
+
+  test "GET unread_count counts every item of a subscription that has never been viewed" do
+    @subscription.update!(has_unread: true, viewed_on: nil)
+
+    get :unread_count, params: { since: @item.stored_on.to_i - 1 }, session: { member_id: @member.id }
+
+    assert_equal 1, response.body.to_i
+  end
+
   test "not logged in renders blank" do
     get :subs
 
