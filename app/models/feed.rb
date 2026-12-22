@@ -93,14 +93,16 @@ class Feed < ActiveRecord::Base
     self.update_attribute(:subscribers_count, self.subscriptions.size)
   end
 
+  # Returns true only when the crawl finished without an error.
   def crawl
-    return if crawl_status.status != Fastladder::Crawler::CRAWL_OK
+    return false if crawl_status.status != Fastladder::Crawler::CRAWL_OK
     crawl_status.update_attribute(:status, Fastladder::Crawler::CRAWL_NOW)
     begin
       crawler = Fastladder::Crawler.new(logger)
-      crawler.crawl(self)
+      !crawler.crawl(self)[:error]
     rescue
       logger.error "Crawler error: #{$!}"
+      false
     ensure
       crawl_status.update_attribute(:status, Fastladder::Crawler::CRAWL_OK)
     end

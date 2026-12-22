@@ -154,6 +154,28 @@ class ApiControllerTest < ActionController::TestCase
     assert JSON.parse(response.body)
   end
 
+  test "POST crawl renders false and records the error when the feed cannot be parsed" do
+    stub_request(:get, @feed.feedlink).to_return(status: 200, body: "<html><body>not a feed</body></html>")
+
+    post :crawl, params: { subscribe_id: @subscription.id }, session: { member_id: @member.id }
+
+    assert_equal false, JSON.parse(response.body)["a"]
+    assert_equal 1, @crawl_status.reload.error_count
+  end
+
+  test "POST crawl renders true when the crawl succeeds" do
+    @feed.update!(feedlink: "http://example.com/private.atom")
+    atom_body = File.read(Rails.root.join("test/fixtures/github.private.atom"))
+    # Favicon lookups; the later, more specific stub for the feed takes precedence.
+    stub_request(:get, %r[\Ahttps?://(example\.com|github\.com)/]).to_return(status: 404)
+    stub_request(:get, @feed.feedlink).to_return(status: 200, body: atom_body)
+
+    post :crawl, params: { subscribe_id: @subscription.id }, session: { member_id: @member.id }
+
+    assert_equal true, JSON.parse(response.body)["a"]
+    assert_equal 0, @crawl_status.reload.error_count
+  end
+
   test "GET subs has read and unread subscriptions" do
     @unread_subscription = FactoryBot.create(:unread_subscription, member: @member)
 
@@ -220,6 +242,26 @@ class ApiControllerTest < ActionController::TestCase
 
     parsed = JSON.parse(response.body)
     assert_equal false, parsed["isSuccess"]
+  end
+
+  test "GET unread_count renders error for an invalid since" do
+    get :unread_count, params: { since: "not a time" }, session: { member_id: @member.id }
+
+    assert_equal false, JSON.parse(response.body)["isSuccess"]
+  end
+
+  test "GET item_count renders error when one of the since values is invalid" do
+    get :item_count, params: { since: "#{@item.stored_on.to_i - 1},not a time" }, session: { member_id: @member.id }
+
+    assert_equal false, JSON.parse(response.body)["isSuccess"]
+  end
+
+  test "GET unread_count counts every item of a subscription that has never been viewed" do
+    @subscription.update!(has_unread: true, viewed_on: nil)
+
+    get :unread_count, params: { since: @item.stored_on.to_i - 1 }, session: { member_id: @member.id }
+
+    assert_equal 1, response.body.to_i
   end
 
   test "not logged in renders blank" do
